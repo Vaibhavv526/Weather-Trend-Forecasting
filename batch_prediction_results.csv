@@ -1,0 +1,4 @@
+success,error
+False,'datetime.date' object has no attribute 'dayofweek'
+False,'datetime.date' object has no attribute 'dayofweek'
+False,'datetime.date' object has no attribute 'dayofweek'
