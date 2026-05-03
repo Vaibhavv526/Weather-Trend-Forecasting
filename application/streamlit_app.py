@@ -5,12 +5,16 @@ from datetime import datetime, timedelta
 import sys
 import os
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.dirname(__file__))
+# ── Always resolve paths relative to THIS file, not the working directory ─────
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_PATH   = os.path.normpath(os.path.join(SCRIPT_DIR, '..', 'data',   'processed_weather_with_locations.csv'))
+MODELS_DIR  = os.path.normpath(os.path.join(SCRIPT_DIR, '..', 'models'))
 
+# Add the application folder to sys.path so the import below always works
+sys.path.insert(0, SCRIPT_DIR)
 from location_aware_model import LocationAwareWeatherModel
 
-# Page configuration
+# ── Page config ────────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="🌤️ Weather Trend Forecasting",
     page_icon="🌤️",
@@ -18,284 +22,178 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# Custom CSS
+# ── CSS ────────────────────────────────────────────────────────────────────────
 st.markdown("""
-    <style>
-    .main-header {
-        text-align: center;
-        color: #1f77b4;
-        margin-bottom: 2rem;
-    }
-    .prediction-box {
-        background-color: #e8f4f8;
-        padding: 1.5rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #1f77b4;
-    }
-    .error-box {
-        background-color: #ffe8e8;
-        padding: 1rem;
-        border-radius: 0.5rem;
-        border-left: 4px solid #ff6b6b;
-    }
-    </style>
-    """, unsafe_allow_html=True)
+<style>
+.prediction-box {
+    background-color: #1e3a5f;
+    padding: 1.5rem;
+    border-radius: 0.5rem;
+    border-left: 4px solid #4da6ff;
+    margin-bottom: 1rem;
+}
+</style>
+""", unsafe_allow_html=True)
 
-# Initialize session state
-if 'model_loaded' not in st.session_state:
-    st.session_state.model_loaded = False
-    st.session_state.weather_model = None
-    st.session_state.available_locations = []
-
-# Load model function
-@st.cache_resource
-def load_weather_model(data_path='processed_weather_with_locations.csv'):
-    """Load and train the weather model"""
-    try:
-        model = LocationAwareWeatherModel(data_path)
-        model.train_global_model()
-        model.train_location_specific_models()
-        return model
-    except Exception as e:
-        return None
-
-def get_available_locations(model):
-    """Get list of available locations from training data"""
-    if model and hasattr(model, 'data'):
-        locations = model.data['location_name'].unique().tolist()
-        return sorted(locations)
-    return []
-
-def get_countries_for_location(model, location):
-    """Get countries associated with a specific location"""
-    if model and hasattr(model, 'data'):
-        countries = model.data[model.data['location_name'] == location]['country'].unique().tolist()
-        return sorted(countries)
-    return []
-
-# Main UI
-st.markdown("<h1 class='main-header'>🌤️ Weather Trend Forecasting</h1>", unsafe_allow_html=True)
-
-st.markdown("""
-This application uses advanced machine learning models to predict weather temperatures 
-for specific locations and dates. The model has been trained on historical weather data 
-from multiple locations worldwide.
-""")
-
-# Sidebar
+# ── Sidebar ────────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.header("⚙️ Configuration")
-    
     model_type = st.radio(
         "Select Model Type",
         ["Location-Specific", "Global"],
-        help="Location-Specific: Uses dedicated model for the location (more accurate)\nGlobal: Uses overall model"
+        help="Location-Specific uses a dedicated per-city model (more accurate).\nGlobal uses one model for all locations."
     )
-    
     st.divider()
     st.markdown("**About the Model**")
     st.info("""
-    - **XGBoost Models**: Specialized for accurate short-term predictions
-    - **Multi-Location Support**: Separate models for each location
-    - **Temporal Features**: Year, month, day, season encoding
-    - **Anomaly Filtering**: Removed outliers for better accuracy
+- **XGBoost**: Gradient-boosted trees
+- **215 location models** trained
+- **Temporal features**: year, month, day, season
+- **Anomaly filtering** applied
     """)
+    st.divider()
+    st.caption(f"📂 Data: `{DATA_PATH}`")
+    st.caption(f"📦 Models: `{MODELS_DIR}`")
 
-# Load model
-with st.spinner("Loading weather models..."):
-    try:
-        weather_model = load_weather_model()
-        if weather_model is None:
-            st.error("❌ Failed to load the weather model. Please check the data file path.")
-            st.stop()
-        st.session_state.weather_model = weather_model
-        st.session_state.model_loaded = True
-    except Exception as e:
-        st.error(f"❌ Error loading model: {str(e)}")
-        st.stop()
+# ── Title ──────────────────────────────────────────────────────────────────────
+st.title("🌤️ Weather Trend Forecasting")
+st.markdown(
+    "Predict temperature for any location and date using machine learning "
+    "trained on historical weather data from **215 cities** worldwide."
+)
 
-# Get available locations
-available_locations = get_available_locations(weather_model)
+# ── Load / train model (cached so it only runs once) ──────────────────────────
+@st.cache_resource(show_spinner="Training weather models — this takes ~60 s on first load...")
+def load_model():
+    if not os.path.exists(DATA_PATH):
+        raise FileNotFoundError(
+            f"Processed data not found at:\n{DATA_PATH}\n\n"
+            "Run  python application/data_preprocessing.py  first."
+        )
+    m = LocationAwareWeatherModel(DATA_PATH)
+    m.train_global_model()
+    m.train_location_specific_models()
+    return m
 
-if not available_locations:
-    st.error("❌ No locations found in the training data.")
+try:
+    weather_model = load_model()
+except FileNotFoundError as e:
+    st.error(f"❌ {e}")
+    st.stop()
+except Exception as e:
+    st.error(f"❌ Failed to load model: {e}")
     st.stop()
 
-# Main content
+# ── Derive location / country lists ───────────────────────────────────────────
+available_locations = weather_model.get_available_locations()
+
+if not available_locations:
+    st.error("❌ No locations found in the data.")
+    st.stop()
+
+# ── Input row ─────────────────────────────────────────────────────────────────
+st.subheader("Make a Prediction")
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.subheader("📍 Location")
     selected_location = st.selectbox(
-        "Select City/Location",
+        "📍 City / Location",
         available_locations,
-        index=0,
-        help="Choose a location from the training dataset"
+        help="Choose a city from the training dataset"
     )
 
 with col2:
-    st.subheader("🌍 Country")
-    countries = get_countries_for_location(weather_model, selected_location)
+    countries = weather_model.get_countries_for_location(selected_location)
     selected_country = st.selectbox(
-        "Select Country",
+        "🌍 Country",
         countries if countries else ["Unknown"],
-        index=0,
-        help="Country associated with the selected location"
+        help="Auto-populated from the selected location"
     )
 
 with col3:
-    st.subheader("📅 Date")
-    min_date = datetime.now()
-    max_date = datetime.now() + timedelta(days=365)
+    today    = datetime.now().date()
+    max_date = today + timedelta(days=365)
     selected_date = st.date_input(
-        "Select Prediction Date",
-        value=min_date,
-        min_value=min_date,
+        "📅 Prediction Date",
+        value=today,
+        min_value=today,
         max_value=max_date,
-        help="Choose a date within the next year"
+        help="Pick any date up to one year ahead"
     )
 
-# Prediction button
-st.divider()
-
+# ── Predict button ─────────────────────────────────────────────────────────────
+st.write("")
 if st.button("🔮 Predict Temperature", use_container_width=True, type="primary"):
-    with st.spinner("Predicting temperature..."):
-        try:
-            # Make prediction
-            use_location_model = (model_type == "Location-Specific")
-            result = weather_model.predict_temperature(
-                location_name=selected_location,
-                country=selected_country,
-                date=selected_date,
-                use_location_model=use_location_model
-            )
-            
-            if result['success']:
-                # Display prediction in a nice format
-                st.markdown("<div class='prediction-box'>", unsafe_allow_html=True)
-                
-                col1, col2, col3 = st.columns(3)
-                
-                with col1:
-                    st.metric(
-                        "🌡️ Predicted Temperature",
-                        f"{result['predicted_temperature']}°C"
-                    )
-                
-                with col2:
-                    st.metric(
-                        "📍 Location",
-                        f"{result['location']}, {result['country']}"
-                    )
-                
-                with col3:
-                    st.metric(
-                        "📅 Date",
-                        result['date']
-                    )
-                
-                st.divider()
-                
-                col1, col2, col3 = st.columns(3)
-                
-                with col1:
-                    st.write(f"**Model Type:** {result['model_type']}")
-                
-                with col2:
-                    st.write(f"**Confidence:** {result['confidence']}")
-                
-                with col3:
-                    st.write(f"**Unit:** {result['unit']}")
-                
-                st.markdown("</div>", unsafe_allow_html=True)
-                
-                st.success("✅ Prediction completed successfully!")
-                
-            else:
-                st.markdown(f"<div class='error-box'>", unsafe_allow_html=True)
-                st.error(f"❌ Prediction failed: {result['error']}")
-                st.markdown("</div>", unsafe_allow_html=True)
-        
-        except Exception as e:
-            st.markdown(f"<div class='error-box'>", unsafe_allow_html=True)
-            st.error(f"❌ An error occurred: {str(e)}")
-            st.markdown("</div>", unsafe_allow_html=True)
+    use_loc = (model_type == "Location-Specific")
+    result  = weather_model.predict_temperature(
+        location_name=selected_location,
+        country=selected_country,
+        date=str(selected_date),
+        use_location_model=use_loc
+    )
 
-# Batch prediction section
+    if result['success']:
+        st.success("✅ Prediction complete!")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("🌡️ Temperature",  f"{result['predicted_temperature']} °C")
+        c2.metric("📍 Location",     f"{result['location']}")
+        c3.metric("📅 Date",         result['date'])
+        c4.metric("🎯 Confidence",   result['confidence'])
+
+        with st.expander("Details"):
+            st.json(result)
+    else:
+        st.error(f"❌ Prediction failed: {result['error']}")
+
+# ── Batch predictions ──────────────────────────────────────────────────────────
 st.divider()
 st.subheader("📊 Batch Predictions")
 
-with st.expander("Make predictions for multiple locations and dates"):
-    st.write("Upload a CSV file with columns: `location_name`, `country`, `date` (YYYY-MM-DD format)")
-    
-    uploaded_file = st.file_uploader("Choose a CSV file", type=['csv'])
-    
-    if uploaded_file is not None:
+with st.expander("Upload a CSV to predict for multiple locations at once"):
+    st.markdown("CSV must have columns: `location_name`, `country`, `date` (YYYY-MM-DD)")
+    uploaded = st.file_uploader("Choose CSV", type=["csv"])
+
+    if uploaded:
         try:
-            batch_df = pd.read_csv(uploaded_file)
-            
-            # Validate columns
-            required_cols = ['location_name', 'country', 'date']
-            if not all(col in batch_df.columns for col in required_cols):
-                st.error(f"❌ CSV must contain columns: {required_cols}")
+            batch_df = pd.read_csv(uploaded)
+            required = ['location_name', 'country', 'date']
+            missing  = [c for c in required if c not in batch_df.columns]
+            if missing:
+                st.error(f"❌ Missing columns: {missing}")
             else:
-                st.info(f"📄 Loaded {len(batch_df)} prediction requests")
-                
-                if st.button("🔮 Predict All", use_container_width=True):
-                    with st.spinner("Making batch predictions..."):
-                        batch_results = weather_model.batch_predict(batch_df)
-                        
-                        # Display results
-                        st.dataframe(batch_results, use_container_width=True)
-                        
-                        # Download option
-                        csv = batch_results.to_csv(index=False)
-                        st.download_button(
-                            label="📥 Download Results as CSV",
-                            data=csv,
-                            file_name=f"weather_predictions_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
-                            mime="text/csv"
-                        )
-        
+                st.info(f"Loaded {len(batch_df)} rows")
+                if st.button("🔮 Predict All"):
+                    with st.spinner("Running batch predictions..."):
+                        results = weather_model.batch_predict(batch_df)
+                    st.dataframe(results, use_container_width=True)
+                    st.download_button(
+                        "📥 Download Results",
+                        data=results.to_csv(index=False),
+                        file_name=f"predictions_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                        mime="text/csv"
+                    )
         except Exception as e:
-            st.error(f"❌ Error processing file: {str(e)}")
+            st.error(f"❌ {e}")
 
-# Model information section
+# ── Model info ─────────────────────────────────────────────────────────────────
 st.divider()
-st.subheader("📈 Model Information")
+st.subheader("📈 Model Info")
 
-model_info = weather_model.get_model_info()
+info = weather_model.get_model_info()
+c1, c2, c3 = st.columns(3)
+c1.metric("Global Model",     "✅ Trained" if info['global_model_trained'] else "❌ Not trained")
+c2.metric("Location Models",  info['location_models_trained'])
+c3.metric("Total Locations",  len(info['locations']))
 
-col1, col2, col3 = st.columns(3)
+with st.expander("View metrics"):
+    if 'global' in info['metrics']:
+        st.write("**Global Model**")
+        st.json(info['metrics']['global'])
+    loc_metrics = {k: v for k, v in info['metrics'].items() if k != 'global'}
+    if loc_metrics:
+        st.write("**Per-Location Models**")
+        st.dataframe(pd.DataFrame(loc_metrics).T, use_container_width=True)
 
-with col1:
-    st.metric("Global Model", "✅ Trained" if model_info['global_model_trained'] else "❌ Not Trained")
-
-with col2:
-    st.metric("Location Models", model_info['location_models_trained'])
-
-with col3:
-    st.metric("Total Locations", len(model_info['locations']))
-
-# Model details
-with st.expander("View Detailed Model Metrics"):
-    st.write("**Global Model Metrics:**")
-    if 'global' in model_info['metrics']:
-        st.json(model_info['metrics']['global'])
-    
-    st.write("\n**Location-Specific Model Metrics:**")
-    location_metrics = {k: v for k, v in model_info['metrics'].items() if k != 'global'}
-    if location_metrics:
-        metrics_df = pd.DataFrame(location_metrics).T
-        st.dataframe(metrics_df, use_container_width=True)
-    else:
-        st.info("No location-specific metrics available")
-
-# Footer
+# ── Footer ─────────────────────────────────────────────────────────────────────
 st.divider()
-st.markdown("""
----
-**Built with:** Python | Streamlit | XGBoost | Pandas
-
-**Project:** Weather Trend Forecasting with Machine Learning
-""")
+st.caption("Built with Python · Streamlit · XGBoost · Pandas")
